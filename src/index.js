@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "url";
 import { hostname } from "node:os";
 import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
-import Fastify from "fastify";
+import Fastify from "fastify";?url=https://example.com
 import fastifyStatic from "@fastify/static";
 
 import { scramjetPath } from "@mercuryworkshop/scramjet/path";
@@ -16,7 +16,7 @@ const publicPath = fileURLToPath(new URL("../public/", import.meta.url));
 logging.set_level(logging.NONE);
 Object.assign(wisp.options, {
 	allow_udp_streams: false,
-	hostname_blacklist: [/example\.com/],
+	hostname_blacklist: [],
 	dns_servers: ["1.1.1.3", "1.0.0.3"],
 });
 
