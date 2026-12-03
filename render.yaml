@@ -5,4 +5,4 @@ services:
     plan: free
     envVars:
       - key: OPEN_TOKEN
-        generateValue: true
+        sync: false
