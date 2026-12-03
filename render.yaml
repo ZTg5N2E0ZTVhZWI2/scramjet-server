@@ -4,5 +4,5 @@ services:
     runtime: docker
     plan: free
     envVars:
-      - key: OPEN_TOKEN
+      - key: KEY
         sync: false
