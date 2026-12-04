@@ -1,443 +1,299 @@
 
-import { createServer } from "node:http";
-import { fileURLToPath } from "url";
-import { lookup } from "node:dns/promises";
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
-import Fastify from "fastify";
-import fastifyStatic from "@fastify/static";
+"use strict";
 
-import { scramjetPath } from "@mercuryworkshop/scramjet/path";
-import { libcurlPath } from "@mercuryworkshop/libcurl-transport";
-import { baremuxPath } from "@mercuryworkshop/bare-mux/node";
-
-const publicPath = fileURLToPath(new URL("../public/", import.meta.url));
-const LAUNCH_TTL_SECONDS = 12 * 60 * 60;
-
-logging.set_level(logging.NONE);
-
-// ===== Wisp設定 =====
-Object.assign(wisp.options, {
-  allow_tcp_streams: true,
-  allow_udp_streams: true,
-  allow_direct_ip: false,
-  allow_private_ips: false,
-  allow_loopback_ips: false,
-  stream_limit_per_host: 64,
-  stream_limit_total: 256,
-  dns_method: "resolve",
-  dns_servers: ["1.1.1.3", "1.0.0.3"],
-});
-
-// ===== 認証 =====
-function getAccessToken() {
-  return process.env.KEY || process.env.OPEN_TOKEN || "";
-}
-
-function constantTimeEqual(a, b) {
-  const left = Buffer.from(String(a || ""));
-  const right = Buffer.from(String(b || ""));
-
-  if (left.length !== right.length || left.length === 0) {
-    return false;
-  }
-
-  return timingSafeEqual(left, right);
-}
-
-function signLaunch(target, expiresAt) {
-  const key = getAccessToken();
-
-  return createHmac("sha256", key)
-    .update(`${target}\n${expiresAt}`)
-    .digest("hex");
-}
-
-function verifyLaunch(input) {
-  const key = getAccessToken();
-  if (!key) return false;
-
-  const target = String(input?.url || "");
-  const expiresAt = Number(input?.exp);
-  const signature = String(input?.sig || "");
-
-  const now = Math.floor(Date.now() / 1000);
-
-  if (!target || !Number.isInteger(expiresAt)) return false;
-
-  if (
-    expiresAt < now ||
-    expiresAt > now + LAUNCH_TTL_SECONDS + 30
-  ) {
-    return false;
-  }
-
-  if (!/^[a-f0-9]{64}$/i.test(signature)) {
-    return false;
-  }
-
-  let parsed;
+function showError(message, err) {
+  const el = document.createElement("div");
+  el.id = "sj-error";
+  el.textContent = message + (err ? "\n" + err : "");
+  document.body.appendChild(el);
 
   try {
-    parsed = new URL(target);
-  } catch {
-    return false;
-  }
-
-  if (
-    parsed.protocol !== "http:" &&
-    parsed.protocol !== "https:"
-  ) {
-    return false;
-  }
-
-  if (parsed.username || parsed.password) {
-    return false;
-  }
-
-  const expected = signLaunch(parsed.href, expiresAt);
-
-  return constantTimeEqual(
-    signature.toLowerCase(),
-    expected
-  );
+    window.parent.postMessage({
+      type: "sj-error",
+      message: el.textContent
+    }, "*");
+  } catch (_) {}
 }
 
-// ===== Fastifyサーバー =====
-const fastify = Fastify({
-  bodyLimit: 32 * 1024,
-
-  serverFactory: (handler) => {
-    return createServer()
-
-      .on("request", (req, res) => {
-        res.setHeader(
-          "Cross-Origin-Opener-Policy",
-          "same-origin"
-        );
-
-        res.setHeader(
-          "Cross-Origin-Embedder-Policy",
-          "require-corp"
-        );
-
-        res.setHeader(
-          "X-Content-Type-Options",
-          "nosniff"
-        );
-
-        handler(req, res);
-      })
-
-      // ===== WebSocket / Wisp =====
-      .on("upgrade", (req, socket, head) => {
-        try {
-          const parsed = new URL(
-            req.url || "/",
-            `https://${req.headers.host || "localhost"}`
-          );
-
-          // クエリ末尾のスラッシュを考慮する。
-          const signature = (
-            parsed.searchParams.get("sig") || ""
-          ).replace(/\/$/, "");
-
-          if (
-            parsed.pathname !== "/wisp/" ||
-            !verifyLaunch({
-              url: parsed.searchParams.get("url"),
-              exp: parsed.searchParams.get("exp"),
-              sig: signature,
-            })
-          ) {
-            socket.destroy();
-            return;
-          }
-
-          // Wispには固定パスを渡す。
-          req.url = "/wisp/";
-
-          wisp.routeRequest(req, socket, head);
-
-        } catch (error) {
-          console.error("Wisp upgrade error:", error);
-          socket.destroy();
-        }
-      });
-  },
-});
-
-// ===== 静的ファイル =====
-fastify.register(fastifyStatic, {
-  root: publicPath,
-  decorateReply: true
-});
-
-fastify.register(fastifyStatic, {
-  root: scramjetPath,
-  prefix: "/scram/",
-  decorateReply: false
-});
-
-fastify.register(fastifyStatic, {
-  root: libcurlPath,
-  prefix: "/libcurl/",
-  decorateReply: false
-});
-
-fastify.register(fastifyStatic, {
-  root: baremuxPath,
-  prefix: "/baremux/",
-  decorateReply: false
-});
-
-// ===== URL検証 =====
-function isPrivateHostname(host) {
-  const h = String(host || "")
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.$/, "");
-
-  if (
-    !h ||
-    h === "localhost" ||
-    h.endsWith(".localhost") ||
-    h.endsWith(".local") ||
-    h.endsWith(".internal")
-  ) {
-    return true;
-  }
-
-  return false;
+function sendParent(type, data = {}) {
+  try {
+    window.parent.postMessage({
+      type,
+      ...data
+    }, "*");
+  } catch (_) {}
 }
 
-function isPrivateIPv4(ip) {
-  const m = String(ip).match(
-    /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/
-  );
+(async () => {
+  let scramjetFrame = null;
+  let lastUrl = "";
 
-  if (!m) return false;
+  const params = new URLSearchParams(location.search);
+  const target = params.get("url");
+  const expires = params.get("exp");
+  const signature = params.get("sig");
 
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
-  );
-}
-
-function isPrivateIPv6(ip) {
-  const h = String(ip).toLowerCase();
-
-  return (
-    h === "::" ||
-    h === "::1" ||
-    h.startsWith("fc") ||
-    h.startsWith("fd") ||
-    /^fe[89ab]/.test(h)
-  );
-}
-
-async function assertPublicTarget(urlString) {
-  const url = new URL(urlString);
-
-  if (
-    url.protocol !== "http:" &&
-    url.protocol !== "https:"
-  ) {
-    throw new Error(
-      "http / https のURLだけ開けます"
+  // ===== 起動情報確認 =====
+  if (!target || !expires || !signature) {
+    return showError(
+      "起動情報が不足しています。Apps Scriptからもう一度開いてください。"
     );
   }
 
-  if (url.username || url.password) {
-    throw new Error(
-      "ユーザー名・パスワード付きURLは開けません"
-    );
-  }
+  // ===== 接続先URL確認 =====
+  let url;
 
-  if (
-    isPrivateHostname(url.hostname) ||
-    isPrivateIPv4(url.hostname) ||
-    isPrivateIPv6(url.hostname)
-  ) {
-    throw new Error(
-      "ローカルネットワークへのアクセスは許可されていません"
-    );
-  }
+  try {
+    url = new URL(target);
 
-  const addresses = await lookup(url.hostname, {
-    all: true,
-    verbatim: true
-  });
-
-  if (!addresses.length) {
-    throw new Error(
-      "接続先のDNSを解決できませんでした"
-    );
-  }
-
-  for (const entry of addresses) {
     if (
-      isPrivateIPv4(entry.address) ||
-      isPrivateIPv6(entry.address)
+      url.protocol !== "http:" &&
+      url.protocol !== "https:"
     ) {
-      throw new Error(
-        "ローカルネットワークへのアクセスは許可されていません"
+      throw new Error("http/https only");
+    }
+
+    lastUrl = url.href;
+
+  } catch (err) {
+    return showError(
+      "無効なURLです。",
+      String(err?.message || err)
+    );
+  }
+
+  // ===== 現在のURL取得 =====
+  const getCurrentUrl = () => {
+    try {
+      const value = scramjetFrame?.url;
+
+      if (
+        typeof value === "string" &&
+        /^https?:\/\//i.test(value)
+      ) {
+        return value;
+      }
+
+      if (
+        value &&
+        typeof value.href === "string" &&
+        /^https?:\/\//i.test(value.href)
+      ) {
+        return value.href;
+      }
+
+    } catch (_) {}
+
+    return lastUrl || url.href;
+  };
+
+  // ===== 親画面へURL通知 =====
+  const notifyNavigation = (candidate) => {
+    let next = candidate;
+
+    if (
+      next &&
+      typeof next === "object" &&
+      typeof next.url === "string"
+    ) {
+      next = next.url;
+    }
+
+    if (!next) {
+      next = getCurrentUrl();
+    }
+
+    try {
+      const parsed = new URL(String(next));
+
+      if (
+        parsed.protocol !== "http:" &&
+        parsed.protocol !== "https:"
+      ) {
+        return;
+      }
+
+      lastUrl = parsed.href;
+
+      let title = "";
+
+      try {
+        title = String(
+          scramjetFrame?.frame?.contentDocument?.title || ""
+        ).trim();
+      } catch (_) {}
+
+      sendParent("sj-nav", {
+        url: lastUrl,
+        title
+      });
+
+    } catch (_) {}
+  };
+
+  try {
+    // ===== Service Worker =====
+    await registerSW();
+
+    // ===== Scramjet初期化 =====
+    const { ScramjetController } = $scramjetLoadController();
+
+    const scramjet = new ScramjetController({
+      files: {
+        wasm: "/scram/scramjet.wasm.wasm",
+        all: "/scram/scramjet.all.js",
+        sync: "/scram/scramjet.sync.js",
+      },
+    });
+
+    await scramjet.init();
+
+    // ===== BareMux初期化 =====
+    const connection = new BareMux.BareMuxConnection(
+      "/baremux/worker.js"
+    );
+
+    // ===== Wisp接続URL =====
+    const signedQuery = new URLSearchParams({
+      url: url.href,
+      exp: expires,
+      sig: signature
+    }).toString();
+
+    // Libcurlが要求する末尾スラッシュを付ける。
+    // URL全体を文字列として扱い、.hrefは使用しない。
+    const wispUrl =
+      (location.protocol === "https:" ? "wss" : "ws") +
+      "://" +
+      location.host +
+      "/wisp/?" +
+      signedQuery +
+      "/";
+
+    // ===== Transport設定 =====
+    const currentTransport = await connection.getTransport();
+
+    if (currentTransport !== "/libcurl/index.mjs") {
+      await connection.setTransport(
+        "/libcurl/index.mjs",
+        [{
+          websocket: wispUrl
+        }]
       );
     }
-  }
 
-  return url;
-}
+    // ===== Scramjet Frame作成 =====
+    const frame = scramjet.createFrame();
 
-// ===== Apps Script専用 API =====
-fastify.post("/api/launch", async (req, reply) => {
-  const expectedKey = getAccessToken();
+    scramjetFrame = frame;
 
-  const suppliedKey = String(
-    req.headers["x-proxy-key"] || ""
-  );
+    frame.frame.id = "sj-frame";
 
-  if (!expectedKey) {
-    return reply.code(503).send({
-      error: "RenderのKEYが設定されていません"
-    });
-  }
-
-  if (!constantTimeEqual(suppliedKey, expectedKey)) {
-    return reply.code(403).send({
-      error: "forbidden"
-    });
-  }
-
-  const rawTarget = String(
-    req.body?.url || ""
-  );
-
-  if (!rawTarget || rawTarget.length > 4096) {
-    return reply.code(400).send({
-      error: "有効なurlが必要です"
-    });
-  }
-
-  try {
-    const target = await assertPublicTarget(rawTarget);
-
-    const normalized = target.href;
-
-    const expiresAt =
-      Math.floor(Date.now() / 1000) +
-      LAUNCH_TTL_SECONDS;
-
-    const signature = signLaunch(
-      normalized,
-      expiresAt
+    frame.frame.setAttribute(
+      "allow",
+      "autoplay; fullscreen; picture-in-picture; encrypted-media; clipboard-read; clipboard-write"
     );
 
-    const path = "/open?" +
-      new URLSearchParams({
-        url: normalized,
-        exp: String(expiresAt),
-        sig: signature,
-      }).toString();
+    frame.frame.setAttribute(
+      "allowfullscreen",
+      ""
+    );
 
-    return reply
-      .header("Cache-Control", "no-store")
-      .send({
-        path,
-        expiresAt
+    // ===== ページ読み込み通知 =====
+    frame.frame.addEventListener("load", () => {
+      const current = getCurrentUrl();
+
+      let title = "";
+
+      try {
+        title = String(
+          frame.frame.contentDocument?.title || ""
+        ).trim();
+      } catch (_) {}
+
+      sendParent("sj-loaded", {
+        url: current,
+        title
       });
 
-  } catch (error) {
-    return reply.code(400).send({
-      error: String(error?.message || error)
+      notifyNavigation(current);
     });
-  }
-});
 
-// ===== Scramjet表示シェル =====
-function sendScramjetShell(req, reply) {
-  if (!verifyLaunch(req.query)) {
-    return reply
-      .code(403)
-      .type("text/plain; charset=utf-8")
-      .send(
-        "この起動リンクは無効か、有効期限が切れています。Apps Scriptから開き直してください。"
+    // ===== URL変更通知 =====
+    if (typeof frame.addEventListener === "function") {
+      frame.addEventListener(
+        "urlchange",
+        (event) => {
+          notifyNavigation(
+            event?.url || getCurrentUrl()
+          );
+        }
       );
+    }
+
+    // ===== 画面へ追加 =====
+    document.body.appendChild(frame.frame);
+
+    sendParent("sj-nav", {
+      url: url.href
+    });
+
+    // ===== 最初のページを開く =====
+    frame.go(url.href);
+
+    // ===== Apps Scriptからの操作 =====
+    window.addEventListener("message", async (event) => {
+      if (event.source !== window.parent) {
+        return;
+      }
+
+      const data = event.data;
+
+      if (!data || typeof data !== "object") {
+        return;
+      }
+
+      // ===== ブックマークレット =====
+      if (data.type === "sj-bookmarklet") {
+        try {
+          const code = String(data.code || "");
+
+          if (!code || code.length > 100000) {
+            throw new Error(
+              "コードが空、または長すぎます。"
+            );
+          }
+
+          const pageWindow =
+            scramjetFrame?.frame?.contentWindow;
+
+          if (!pageWindow) {
+            throw new Error(
+              "表示中のページがまだ準備できていません。"
+            );
+          }
+
+          const result = pageWindow.eval(code);
+
+          await Promise.resolve(result);
+
+          sendParent("sj-bookmarklet-result", {
+            ok: true
+          });
+
+        } catch (error) {
+          sendParent("sj-bookmarklet-result", {
+            ok: false,
+            error: String(error?.message || error)
+          });
+        }
+      }
+    });
+
+  } catch (err) {
+    showError(
+      "Scramjetの起動に失敗しました。",
+      String(err?.stack || err?.message || err)
+    );
   }
-
-  return reply
-    .type("text/html; charset=utf-8")
-    .header("Cache-Control", "no-store")
-    .sendFile("open.html");
-}
-
-fastify.get("/open", sendScramjetShell);
-fastify.get("/embed", sendScramjetShell);
-
-// ===== ヘルスチェック =====
-fastify.get("/health", async (_req, reply) => {
-  return reply
-    .type("text/plain; charset=utf-8")
-    .send("ok");
-});
-
-fastify.get("/ping", async (_req, reply) => {
-  return reply
-    .type("text/plain; charset=utf-8")
-    .send("ok");
-});
-
-fastify.get("/", async (_req, reply) => {
-  return reply
-    .type("text/plain; charset=utf-8")
-    .send("ok");
-});
-
-// ===== 404 =====
-fastify.setNotFoundHandler((_req, reply) => {
-  reply.code(404).send("not found");
-});
-
-// ===== 起動 =====
-fastify.server.on("listening", () => {
-  const address = fastify.server.address();
-
-  console.log(
-    "Scramjet Render server listening on",
-    address
-  );
-});
-
-// ===== 終了処理 =====
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-
-function shutdown() {
-  console.log(
-    "Shutdown requested; closing HTTP server"
-  );
-
-  fastify.close().finally(() => {
-    process.exit(0);
-  });
-}
-
-// ===== ポート =====
-const port = Number.parseInt(
-  process.env.PORT || "8080",
-  10
-);
-
-fastify.listen({
-  port: Number.isFinite(port) ? port : 8080,
-  host: "0.0.0.0"
-});
+})();
