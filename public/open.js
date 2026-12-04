@@ -71,11 +71,8 @@ function sendParent(type, data = {}) {
 
     const connection = new BareMux.BareMuxConnection("/baremux/worker.js");
     const signedQuery = new URLSearchParams({ url: url.href, exp: expires, sig: signature }).toString();
-    const wispUrl = new URL(
-    "/wisp/",
-    location.origin.replace(/^http/, "ws")
-    );
-    wispUrl.search = signedQuery;
+    const wispUrl = (location.protocol === "https:" ? "wss" : "ws") +
+    "://" + location.host + "/wisp/?" + signedQuery + "/";
 
 const websocketUrl = wispUrl.href.endsWith("/")
   ? wispUrl.href
