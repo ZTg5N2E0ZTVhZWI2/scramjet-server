@@ -1,299 +1,209 @@
+import { createServer } from "node:http";
+import { fileURLToPath } from "url";
+import { lookup } from "node:dns/promises";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
+import Fastify from "fastify";
+import fastifyStatic from "@fastify/static";
 
-"use strict";
+import { scramjetPath } from "@mercuryworkshop/scramjet/path";
+import { libcurlPath } from "@mercuryworkshop/libcurl-transport";
+import { baremuxPath } from "@mercuryworkshop/bare-mux/node";
 
-function showError(message, err) {
-  const el = document.createElement("div");
-  el.id = "sj-error";
-  el.textContent = message + (err ? "\n" + err : "");
-  document.body.appendChild(el);
+const publicPath = fileURLToPath(new URL("../public/", import.meta.url));
+const LAUNCH_TTL_SECONDS = 12 * 60 * 60;
 
-  try {
-    window.parent.postMessage({
-      type: "sj-error",
-      message: el.textContent
-    }, "*");
-  } catch (_) {}
+logging.set_level(logging.NONE);
+
+// Scramjet/Wispの通信設定。プライベートIP・ループバック・直接IP指定は拒否する。
+// UDPを許可し、対応サイトのリアルタイム通信の互換性を広げる。
+Object.assign(wisp.options, {
+  allow_tcp_streams: true,
+  allow_udp_streams: true,
+  allow_direct_ip: false,
+  allow_private_ips: false,
+  allow_loopback_ips: false,
+  stream_limit_per_host: 64,
+  stream_limit_total: 256,
+  dns_method: "resolve",
+  dns_servers: ["1.1.1.3", "1.0.0.3"],
+});
+
+function getAccessToken() {
+  return process.env.KEY || process.env.OPEN_TOKEN || "";
 }
 
-function sendParent(type, data = {}) {
-  try {
-    window.parent.postMessage({
-      type,
-      ...data
-    }, "*");
-  } catch (_) {}
+function constantTimeEqual(a, b) {
+  const left = Buffer.from(String(a || ""));
+  const right = Buffer.from(String(b || ""));
+  if (left.length !== right.length || left.length === 0) return false;
+  return timingSafeEqual(left, right);
 }
 
-(async () => {
-  let scramjetFrame = null;
-  let lastUrl = "";
+function signLaunch(target, expiresAt) {
+  const key = getAccessToken();
+  return createHmac("sha256", key)
+    .update(`${target}\n${expiresAt}`)
+    .digest("hex");
+}
 
-  const params = new URLSearchParams(location.search);
-  const target = params.get("url");
-  const expires = params.get("exp");
-  const signature = params.get("sig");
+function verifyLaunch(input) {
+  const key = getAccessToken();
+  if (!key) return false;
 
-  // ===== 起動情報確認 =====
-  if (!target || !expires || !signature) {
-    return showError(
-      "起動情報が不足しています。Apps Scriptからもう一度開いてください。"
-    );
-  }
+  const target = String(input?.url || "");
+  const expiresAt = Number(input?.exp);
+  const signature = String(input?.sig || "");
+  const now = Math.floor(Date.now() / 1000);
 
-  // ===== 接続先URL確認 =====
-  let url;
+  if (!target || !Number.isInteger(expiresAt)) return false;
+  if (expiresAt < now || expiresAt > now + LAUNCH_TTL_SECONDS + 30) return false;
+  if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
 
-  try {
-    url = new URL(target);
+  let parsed;
+  try { parsed = new URL(target); } catch { return false; }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
 
-    if (
-      url.protocol !== "http:" &&
-      url.protocol !== "https:"
-    ) {
-      throw new Error("http/https only");
-    }
+  const expected = signLaunch(parsed.href, expiresAt);
+  return constantTimeEqual(signature.toLowerCase(), expected);
+}
 
-    lastUrl = url.href;
-
-  } catch (err) {
-    return showError(
-      "無効なURLです。",
-      String(err?.message || err)
-    );
-  }
-
-  // ===== 現在のURL取得 =====
-  const getCurrentUrl = () => {
-    try {
-      const value = scramjetFrame?.url;
-
-      if (
-        typeof value === "string" &&
-        /^https?:\/\//i.test(value)
-      ) {
-        return value;
-      }
-
-      if (
-        value &&
-        typeof value.href === "string" &&
-        /^https?:\/\//i.test(value.href)
-      ) {
-        return value.href;
-      }
-
-    } catch (_) {}
-
-    return lastUrl || url.href;
-  };
-
-  // ===== 親画面へURL通知 =====
-  const notifyNavigation = (candidate) => {
-    let next = candidate;
-
-    if (
-      next &&
-      typeof next === "object" &&
-      typeof next.url === "string"
-    ) {
-      next = next.url;
-    }
-
-    if (!next) {
-      next = getCurrentUrl();
-    }
-
-    try {
-      const parsed = new URL(String(next));
-
-      if (
-        parsed.protocol !== "http:" &&
-        parsed.protocol !== "https:"
-      ) {
-        return;
-      }
-
-      lastUrl = parsed.href;
-
-      let title = "";
-
-      try {
-        title = String(
-          scramjetFrame?.frame?.contentDocument?.title || ""
-        ).trim();
-      } catch (_) {}
-
-      sendParent("sj-nav", {
-        url: lastUrl,
-        title
-      });
-
-    } catch (_) {}
-  };
-
-  try {
-    // ===== Service Worker =====
-    await registerSW();
-
-    // ===== Scramjet初期化 =====
-    const { ScramjetController } = $scramjetLoadController();
-
-    const scramjet = new ScramjetController({
-      files: {
-        wasm: "/scram/scramjet.wasm.wasm",
-        all: "/scram/scramjet.all.js",
-        sync: "/scram/scramjet.sync.js",
-      },
-    });
-
-    await scramjet.init();
-
-    // ===== BareMux初期化 =====
-    const connection = new BareMux.BareMuxConnection(
-      "/baremux/worker.js"
-    );
-
-    // ===== Wisp接続URL =====
-    const signedQuery = new URLSearchParams({
-      url: url.href,
-      exp: expires,
-      sig: signature
-    }).toString();
-
-    // Libcurlが要求する末尾スラッシュを付ける。
-    // URL全体を文字列として扱い、.hrefは使用しない。
-    const wispUrl =
-      (location.protocol === "https:" ? "wss" : "ws") +
-      "://" +
-      location.host +
-      "/wisp/?" +
-      signedQuery +
-      "/";
-
-    // ===== Transport設定 =====
-    const currentTransport = await connection.getTransport();
-
-    if (currentTransport !== "/libcurl/index.mjs") {
-      await connection.setTransport(
-        "/libcurl/index.mjs",
-        [{
-          websocket: wispUrl
-        }]
-      );
-    }
-
-    // ===== Scramjet Frame作成 =====
-    const frame = scramjet.createFrame();
-
-    scramjetFrame = frame;
-
-    frame.frame.id = "sj-frame";
-
-    frame.frame.setAttribute(
-      "allow",
-      "autoplay; fullscreen; picture-in-picture; encrypted-media; clipboard-read; clipboard-write"
-    );
-
-    frame.frame.setAttribute(
-      "allowfullscreen",
-      ""
-    );
-
-    // ===== ページ読み込み通知 =====
-    frame.frame.addEventListener("load", () => {
-      const current = getCurrentUrl();
-
-      let title = "";
-
-      try {
-        title = String(
-          frame.frame.contentDocument?.title || ""
-        ).trim();
-      } catch (_) {}
-
-      sendParent("sj-loaded", {
-        url: current,
-        title
-      });
-
-      notifyNavigation(current);
-    });
-
-    // ===== URL変更通知 =====
-    if (typeof frame.addEventListener === "function") {
-      frame.addEventListener(
-        "urlchange",
-        (event) => {
-          notifyNavigation(
-            event?.url || getCurrentUrl()
-          );
-        }
-      );
-    }
-
-    // ===== 画面へ追加 =====
-    document.body.appendChild(frame.frame);
-
-    sendParent("sj-nav", {
-      url: url.href
-    });
-
-    // ===== 最初のページを開く =====
-    frame.go(url.href);
-
-    // ===== Apps Scriptからの操作 =====
-    window.addEventListener("message", async (event) => {
-      if (event.source !== window.parent) {
-        return;
-      }
-
-      const data = event.data;
-
-      if (!data || typeof data !== "object") {
-        return;
-      }
-
-      // ===== ブックマークレット =====
-      if (data.type === "sj-bookmarklet") {
+const fastify = Fastify({
+  bodyLimit: 32 * 1024,
+  serverFactory: (handler) => {
+    return createServer()
+      .on("request", (req, res) => {
+        res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+        res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        handler(req, res);
+      })
+      .on("upgrade", (req, socket, head) => {
         try {
-          const code = String(data.code || "");
-
-          if (!code || code.length > 100000) {
-            throw new Error(
-              "コードが空、または長すぎます。"
-            );
+          const parsed = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
+          // open.js はLibcurl互換のためURL末尾に / を付ける。
+          // その / はクエリ末尾の sig 値に含まれるので、検証前に1つだけ除去する。
+          const websocketSignature = String(parsed.searchParams.get("sig") || "").replace(/\/$/, "");
+          if (parsed.pathname !== "/wisp/" || !verifyLaunch({
+            url: parsed.searchParams.get("url"),
+            exp: parsed.searchParams.get("exp"),
+            sig: websocketSignature,
+          })) {
+            socket.destroy();
+            return;
           }
-
-          const pageWindow =
-            scramjetFrame?.frame?.contentWindow;
-
-          if (!pageWindow) {
-            throw new Error(
-              "表示中のページがまだ準備できていません。"
-            );
-          }
-
-          const result = pageWindow.eval(code);
-
-          await Promise.resolve(result);
-
-          sendParent("sj-bookmarklet-result", {
-            ok: true
-          });
-
-        } catch (error) {
-          sendParent("sj-bookmarklet-result", {
-            ok: false,
-            error: String(error?.message || error)
-          });
+          // Wispは末尾スラッシュ付きの固定パスでルーティングする。
+          req.url = "/wisp/";
+          wisp.routeRequest(req, socket, head);
+        } catch {
+          socket.destroy();
         }
-      }
-    });
+      });
+  },
+});
 
-  } catch (err) {
-    showError(
-      "Scramjetの起動に失敗しました。",
-      String(err?.stack || err?.message || err)
-    );
+/* ===== 静的ファイル ===== */
+fastify.register(fastifyStatic, { root: publicPath, decorateReply: true });
+fastify.register(fastifyStatic, { root: scramjetPath, prefix: "/scram/", decorateReply: false });
+fastify.register(fastifyStatic, { root: libcurlPath, prefix: "/libcurl/", decorateReply: false });
+fastify.register(fastifyStatic, { root: baremuxPath, prefix: "/baremux/", decorateReply: false });
+
+/* ===== URL検証・プライベートネットワーク対策 ===== */
+function isPrivateHostname(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  return false;
+}
+
+function isPrivateIPv4(ip) {
+  const m = String(ip).match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const a = Number(m[1]), b = Number(m[2]);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168);
+}
+
+function isPrivateIPv6(ip) {
+  const h = String(ip).toLowerCase();
+  return h === "::" || h === "::1" || h.startsWith("fc") || h.startsWith("fd") || /^fe[89ab]/.test(h);
+}
+
+async function assertPublicTarget(urlString) {
+  const url = new URL(urlString);
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http / https のURLだけ開けます");
+  if (url.username || url.password) throw new Error("ユーザー名・パスワード付きURLは開けません");
+  if (isPrivateHostname(url.hostname) || isPrivateIPv4(url.hostname) || isPrivateIPv6(url.hostname)) {
+    throw new Error("ローカルネットワークへのアクセスは許可されていません");
   }
-})();
+
+  const addresses = await lookup(url.hostname, { all: true, verbatim: true });
+  if (!addresses.length) throw new Error("接続先のDNSを解決できませんでした");
+  for (const entry of addresses) {
+    if (isPrivateIPv4(entry.address) || isPrivateIPv6(entry.address)) {
+      throw new Error("ローカルネットワークへのアクセスは許可されていません");
+    }
+  }
+  return url;
+}
+
+/* ===== Apps Script専用: 署名付き起動URLを発行 ===== */
+fastify.post("/api/launch", async (req, reply) => {
+  const expectedKey = getAccessToken();
+  const suppliedKey = String(req.headers["x-proxy-key"] || "");
+  if (!expectedKey) return reply.code(503).send({ error: "RenderのKEYが設定されていません" });
+  if (!constantTimeEqual(suppliedKey, expectedKey)) return reply.code(403).send({ error: "forbidden" });
+
+  const rawTarget = String(req.body?.url || "");
+  if (!rawTarget || rawTarget.length > 4096) return reply.code(400).send({ error: "有効なurlが必要です" });
+
+  try {
+    const target = await assertPublicTarget(rawTarget);
+    const normalized = target.href;
+    const expiresAt = Math.floor(Date.now() / 1000) + LAUNCH_TTL_SECONDS;
+    const signature = signLaunch(normalized, expiresAt);
+    const path = "/open?" + new URLSearchParams({
+      url: normalized,
+      exp: String(expiresAt),
+      sig: signature,
+    }).toString();
+    return reply.header("Cache-Control", "no-store").send({ path, expiresAt });
+  } catch (error) {
+    return reply.code(400).send({ error: String(error?.message || error) });
+  }
+});
+
+/* ===== Scramjet表示シェル ===== */
+function sendScramjetShell(req, reply) {
+  if (!verifyLaunch(req.query)) {
+    return reply.code(403).type("text/plain; charset=utf-8").send("この起動リンクは無効か、有効期限が切れています。Apps Scriptから開き直してください。");
+  }
+  return reply.type("text/html; charset=utf-8").header("Cache-Control", "no-store").sendFile("open.html");
+}
+fastify.get("/open", sendScramjetShell);
+fastify.get("/embed", sendScramjetShell);
+
+/* ===== ヘルスチェック ===== */
+fastify.get("/health", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
+fastify.get("/ping", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
+fastify.get("/", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
+
+fastify.setNotFoundHandler((_req, reply) => reply.code(404).send("not found"));
+
+fastify.server.on("listening", () => {
+  const address = fastify.server.address();
+  console.log("Scramjet Render server listening on", address);
+});
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+function shutdown() {
+  console.log("Shutdown requested; closing HTTP server");
+  fastify.close().finally(() => process.exit(0));
+}
+
+const port = Number.parseInt(process.env.PORT || "8080", 10);
+fastify.listen({ port: Number.isFinite(port) ? port : 8080, host: "0.0.0.0" });
