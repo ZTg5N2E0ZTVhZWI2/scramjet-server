@@ -5,16 +5,22 @@ function showError(message, err) {
   el.id = "sj-error";
   el.textContent = message + (err ? "\n" + err : "");
   document.body.appendChild(el);
-  try { window.parent.postMessage({ type: "sj-error", message: el.textContent }, "*"); } catch (_) {}
+
+  try {
+    window.parent.postMessage({ type: "sj-error", message: el.textContent }, "*");
+  } catch (_) {}
 }
 
 function sendParent(type, data = {}) {
-  try { window.parent.postMessage({ type, ...data }, "*"); } catch (_) {}
+  try {
+    window.parent.postMessage({ type, ...data }, "*");
+  } catch (_) {}
 }
 
 (async () => {
   let scramjetFrame = null;
   let lastUrl = "";
+
   const params = new URLSearchParams(location.search);
   const target = params.get("url");
   const expires = params.get("exp");
@@ -27,7 +33,9 @@ function sendParent(type, data = {}) {
   let url;
   try {
     url = new URL(target);
-    if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http/https only");
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new Error("http/https only");
+    }
     lastUrl = url.href;
   } catch (err) {
     return showError("無効なURLです。", String(err?.message || err));
@@ -46,6 +54,7 @@ function sendParent(type, data = {}) {
     let next = candidate;
     if (next && typeof next === "object" && typeof next.url === "string") next = next.url;
     if (!next) next = getCurrentUrl();
+
     try {
       const parsed = new URL(String(next));
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
@@ -58,6 +67,7 @@ function sendParent(type, data = {}) {
 
   try {
     await registerSW();
+
     const { ScramjetController } = $scramjetLoadController();
     const scramjet = new ScramjetController({
       files: {
@@ -69,9 +79,17 @@ function sendParent(type, data = {}) {
     await scramjet.init();
 
     const connection = new BareMux.BareMuxConnection("/baremux/worker.js");
-    const signedQuery = new URLSearchParams({ url: url.href, exp: expires, sig: signature }).toString();
-    const wispUrl = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/wisp/?" + signedQuery + "/";
-    await connection.setTransport("/libcurl/index.mjs", [{ websocket: wispUrl }]);
+    const signedQuery = new URLSearchParams({
+      url: url.href,
+      exp: expires,
+      sig: signature,
+    }).toString();
+    const wispUrl = (location.protocol === "https:" ? "wss" : "ws") +
+      "://" + location.host + "/wisp/?" + signedQuery + "/";
+
+    await connection.setTransport("/libcurl/index.mjs", [
+      { websocket: wispUrl },
+    ]);
 
     const frame = scramjet.createFrame();
     scramjetFrame = frame;
@@ -99,6 +117,7 @@ function sendParent(type, data = {}) {
       if (event.source !== window.parent) return;
       const data = event.data;
       if (!data || typeof data !== "object") return;
+
       if (data.type === "sj-bookmarklet") {
         try {
           const code = String(data.code || "");
