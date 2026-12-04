@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
-import { fileURLToPath } from "url";
+import { fileURLToPath } from "node:url";
 import { lookup } from "node:dns/promises";
 import { createHmac, timingSafeEqual } from "node:crypto";
+
 import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
@@ -15,8 +16,6 @@ const LAUNCH_TTL_SECONDS = 12 * 60 * 60;
 
 logging.set_level(logging.NONE);
 
-// Scramjet/Wispの通信設定。プライベートIP・ループバック・直接IP指定は拒否する。
-// UDPを許可し、対応サイトのリアルタイム通信の互換性を広げる。
 Object.assign(wisp.options, {
   allow_tcp_streams: true,
   allow_udp_streams: true,
@@ -36,21 +35,18 @@ function getAccessToken() {
 function constantTimeEqual(a, b) {
   const left = Buffer.from(String(a || ""));
   const right = Buffer.from(String(b || ""));
-  if (left.length !== right.length || left.length === 0) return false;
+  if (!left.length || left.length !== right.length) return false;
   return timingSafeEqual(left, right);
 }
 
 function signLaunch(target, expiresAt) {
-  const key = getAccessToken();
-  return createHmac("sha256", key)
+  return createHmac("sha256", getAccessToken())
     .update(`${target}\n${expiresAt}`)
     .digest("hex");
 }
 
 function verifyLaunch(input) {
-  const key = getAccessToken();
-  if (!key) return false;
-
+  if (!getAccessToken()) return false;
   const target = String(input?.url || "");
   const expiresAt = Number(input?.exp);
   const signature = String(input?.sig || "");
@@ -62,64 +58,56 @@ function verifyLaunch(input) {
 
   let parsed;
   try { parsed = new URL(target); } catch { return false; }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (!["http:", "https:"].includes(parsed.protocol)) return false;
   if (parsed.username || parsed.password) return false;
 
-  const expected = signLaunch(parsed.href, expiresAt);
-  return constantTimeEqual(signature.toLowerCase(), expected);
+  return constantTimeEqual(signature.toLowerCase(), signLaunch(parsed.href, expiresAt));
 }
 
 const fastify = Fastify({
   bodyLimit: 32 * 1024,
-  serverFactory: (handler) => {
-    return createServer()
-      .on("request", (req, res) => {
-        res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-        res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
-        res.setHeader("X-Content-Type-Options", "nosniff");
-        handler(req, res);
-      })
-      .on("upgrade", (req, socket, head) => {
-        try {
-          const parsed = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
-          // open.js はLibcurl互換のためURL末尾に / を付ける。
-          // その / はクエリ末尾の sig 値に含まれるので、検証前に1つだけ除去する。
-          const websocketSignature = String(parsed.searchParams.get("sig") || "").replace(/\/$/, "");
-          if (parsed.pathname !== "/wisp/" || !verifyLaunch({
-            url: parsed.searchParams.get("url"),
-            exp: parsed.searchParams.get("exp"),
-            sig: websocketSignature,
-          })) {
-            socket.destroy();
-            return;
-          }
-          // Wispは末尾スラッシュ付きの固定パスでルーティングする。
-          req.url = "/wisp/";
-          wisp.routeRequest(req, socket, head);
-        } catch {
+  serverFactory: (handler) => createServer()
+    .on("request", (req, res) => {
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      handler(req, res);
+    })
+    .on("upgrade", (req, socket, head) => {
+      try {
+        const parsed = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
+        const signature = String(parsed.searchParams.get("sig") || "").replace(/\/$/, "");
+        if (parsed.pathname !== "/wisp/" || !verifyLaunch({
+          url: parsed.searchParams.get("url"),
+          exp: parsed.searchParams.get("exp"),
+          sig: signature,
+        })) {
           socket.destroy();
+          return;
         }
-      });
-  },
+        req.url = "/wisp/";
+        wisp.routeRequest(req, socket, head);
+      } catch {
+        socket.destroy();
+      }
+    }),
 });
 
-/* ===== 静的ファイル ===== */
 fastify.register(fastifyStatic, { root: publicPath, decorateReply: true });
 fastify.register(fastifyStatic, { root: scramjetPath, prefix: "/scram/", decorateReply: false });
 fastify.register(fastifyStatic, { root: libcurlPath, prefix: "/libcurl/", decorateReply: false });
 fastify.register(fastifyStatic, { root: baremuxPath, prefix: "/baremux/", decorateReply: false });
 
-/* ===== URL検証・プライベートネットワーク対策 ===== */
 function isPrivateHostname(host) {
   const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  return false;
+  return !h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal");
 }
 
 function isPrivateIPv4(ip) {
   const m = String(ip).match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
   if (!m) return false;
-  const a = Number(m[1]), b = Number(m[2]);
+  const a = Number(m[1]);
+  const b = Number(m[2]);
   return a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
@@ -132,14 +120,13 @@ function isPrivateIPv6(ip) {
   return h === "::" || h === "::1" || h.startsWith("fc") || h.startsWith("fd") || /^fe[89ab]/.test(h);
 }
 
-async function assertPublicTarget(urlString) {
-  const url = new URL(urlString);
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http / https のURLだけ開けます");
+async function assertPublicTarget(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("http / https のURLだけ開けます");
   if (url.username || url.password) throw new Error("ユーザー名・パスワード付きURLは開けません");
   if (isPrivateHostname(url.hostname) || isPrivateIPv4(url.hostname) || isPrivateIPv6(url.hostname)) {
     throw new Error("ローカルネットワークへのアクセスは許可されていません");
   }
-
   const addresses = await lookup(url.hostname, { all: true, verbatim: true });
   if (!addresses.length) throw new Error("接続先のDNSを解決できませんでした");
   for (const entry of addresses) {
@@ -150,7 +137,6 @@ async function assertPublicTarget(urlString) {
   return url;
 }
 
-/* ===== Apps Script専用: 署名付き起動URLを発行 ===== */
 fastify.post("/api/launch", async (req, reply) => {
   const expectedKey = getAccessToken();
   const suppliedKey = String(req.headers["x-proxy-key"] || "");
@@ -176,34 +162,31 @@ fastify.post("/api/launch", async (req, reply) => {
   }
 });
 
-/* ===== Scramjet表示シェル ===== */
 function sendScramjetShell(req, reply) {
   if (!verifyLaunch(req.query)) {
-    return reply.code(403).type("text/plain; charset=utf-8").send("この起動リンクは無効か、有効期限が切れています。Apps Scriptから開き直してください。");
+    return reply.code(403).type("text/plain; charset=utf-8")
+      .send("この起動リンクは無効か、有効期限が切れています。Apps Scriptから開き直してください。");
   }
-  return reply.type("text/html; charset=utf-8").header("Cache-Control", "no-store").sendFile("open.html");
+  return reply.type("text/html; charset=utf-8")
+    .header("Cache-Control", "no-store")
+    .sendFile("open.html");
 }
+
 fastify.get("/open", sendScramjetShell);
 fastify.get("/embed", sendScramjetShell);
-
-/* ===== ヘルスチェック ===== */
 fastify.get("/health", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
 fastify.get("/ping", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
 fastify.get("/", async (_req, reply) => reply.type("text/plain; charset=utf-8").send("ok"));
-
 fastify.setNotFoundHandler((_req, reply) => reply.code(404).send("not found"));
 
-fastify.server.on("listening", () => {
-  const address = fastify.server.address();
-  console.log("Scramjet Render server listening on", address);
-});
+fastify.server.on("listening", () => console.log("Scramjet Render server listening on", fastify.server.address()));
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-function shutdown() {
+async function shutdown() {
   console.log("Shutdown requested; closing HTTP server");
-  fastify.close().finally(() => process.exit(0));
+  try { await fastify.close(); } finally { process.exit(0); }
 }
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
 
-const port = Number.parseInt(process.env.PORT || "8080", 10);
-fastify.listen({ port: Number.isFinite(port) ? port : 8080, host: "0.0.0.0" });
+const parsedPort = Number.parseInt(process.env.PORT || "8080", 10);
+await fastify.listen({ port: Number.isFinite(parsedPort) ? parsedPort : 8080, host: "0.0.0.0" });
