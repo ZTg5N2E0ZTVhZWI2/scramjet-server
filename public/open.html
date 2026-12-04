@@ -1,41 +1,17 @@
 <!doctype html>
-<html>
-	<head>
-		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<meta name="color-scheme" content="light" />
-		<title></title>
-		<style>
-			html,
-			body {
-				margin: 0;
-				height: 100%;
-				background: #fff;
-			}
-			#sj-frame {
-				position: fixed;
-				inset: 0;
-				width: 100%;
-				height: 100%;
-				border: 0;
-				background: #fff;
-			}
-			#sj-error {
-				position: fixed;
-				inset: 0;
-				z-index: 3;
-				background: #fff;
-				color: #c00;
-				font: 14px monospace;
-				padding: 16px;
-				white-space: pre-wrap;
-			}
-		</style>
-		<script src="/scram/scramjet.all.js"></script>
-		<script src="/baremux/index.js"></script>
-		<script src="register-sw.js" defer></script>
-		<script src="open.js" defer></script>
-	</head>
-	<body>
-	</body>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scramjet</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #fff; }
+    #sj-error { position: fixed; inset: 0; z-index: 9999; overflow: auto; box-sizing: border-box; padding: 16px; background: #fff; color: #b00020; white-space: pre-wrap; font: 14px/1.5 monospace; }
+  </style>
+  <script src="/scram/scramjet.all.js"></script>
+  <script src="/baremux/index.js"></script>
+  <script src="/register-sw.js" defer></script>
+  <script src="/open.js" defer></script>
+</head>
+<body></body>
 </html>
