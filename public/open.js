@@ -71,12 +71,15 @@ function sendParent(type, data = {}) {
 
     const connection = new BareMux.BareMuxConnection("/baremux/worker.js");
     const signedQuery = new URLSearchParams({ url: url.href, exp: expires, sig: signature }).toString();
-    const wispUrl = (location.protocol === "https:" ? "wss" : "ws") +
-      "://" + location.host + "/wisp/?" + signedQuery;
+    const wispUrl = new URL(
+    "/wisp/",
+    location.origin.replace(/^http/, "ws")
+    );
+    wispUrl.search = signedQuery;
 
-    if ((await connection.getTransport()) !== "/libcurl/index.mjs") {
-      await connection.setTransport("/libcurl/index.mjs", [{ websocket: wispUrl }]);
-    }
+const websocketUrl = wispUrl.href.endsWith("/")
+  ? wispUrl.href
+  : wispUrl.href + "/";
 
     const frame = scramjet.createFrame();
     scramjetFrame = frame;
