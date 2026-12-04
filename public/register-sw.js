@@ -1,5 +1,7 @@
 "use strict";
 async function registerSW() {
-	if (!navigator.serviceWorker) throw new Error("Service worker unavailable (https required).");
-	await navigator.serviceWorker.register("./sw.js");
+  if (!("serviceWorker" in navigator)) throw new Error("このブラウザではService Workerを利用できません。");
+  const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  await navigator.serviceWorker.ready;
+  return registration;
 }
