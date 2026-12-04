@@ -160,7 +160,7 @@ function sendParent(type, data = {}) {
     }).toString();
 
     // Libcurlが要求する末尾スラッシュを付ける。
-    // URL全体を文字列として扱い、.hrefは使用しない。
+    // 末尾の / はサーバー側で署名検証前に取り除く。
     const wispUrl =
       (location.protocol === "https:" ? "wss" : "ws") +
       "://" +
@@ -170,16 +170,14 @@ function sendParent(type, data = {}) {
       "/";
 
     // ===== Transport設定 =====
-    const currentTransport = await connection.getTransport();
-
-    if (currentTransport !== "/libcurl/index.mjs") {
-      await connection.setTransport(
-        "/libcurl/index.mjs",
-        [{
-          websocket: wispUrl
-        }]
-      );
-    }
+    // 毎回現在の署名付きURLでTransportを設定し直す。
+    // 前回の接続設定が残っていても古いURLを再利用しない。
+    await connection.setTransport(
+      "/libcurl/index.mjs",
+      [{
+        websocket: wispUrl
+      }]
+    );
 
     // ===== Scramjet Frame作成 =====
     const frame = scramjet.createFrame();
