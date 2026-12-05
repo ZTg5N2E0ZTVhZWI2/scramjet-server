@@ -1,19 +1,19 @@
 {
-	"name": "scramjet-open",
-	"version": "2.0.0",
-	"description": "Open a URL through Scramjet",
-	"type": "module",
-	"scripts": {
-		"start": "node src/index.js"
-	},
-	"license": "GNU AFFERO",
-	"dependencies": {
-		"fastify": "^5.7.4",
-		"@fastify/static": "^9.0.0",
-		"@mercuryworkshop/bare-mux": "^2.1.9",
-		"@mercuryworkshop/libcurl-transport": "^1.5.2",
-		"@mercuryworkshop/scramjet": "https://github.com/MercuryWorkshop/scramjet/releases/download/v1.1.0/mercuryworkshop-scramjet-1.1.0.tgz",
-		"@mercuryworkshop/wisp-js": "^0.4.1"
-	},
-	"packageManager": "pnpm@10.18.3"
+  "name": "scramjet-open",
+  "version": "2.0.0",
+  "description": "Open a URL through Scramjet",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "license": "GNU AFFERO",
+  "dependencies": {
+    "fastify": "^5.7.4",
+    "@fastify/static": "^9.0.0",
+    "@mercuryworkshop/bare-mux": "^2.1.9",
+    "@mercuryworkshop/libcurl-transport": "^2.0.6",
+    "@mercuryworkshop/scramjet": "https://github.com/MercuryWorkshop/scramjet/releases/download/v1.1.0/mercuryworkshop-scramjet-1.1.0.tgz",
+    "@mercuryworkshop/wisp-js": "^0.4.1"
+  },
+  "packageManager": "pnpm@10.18.3"
 }

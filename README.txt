@@ -22,6 +22,12 @@ Route compatibility:
 - /scram/, /libcurl/, /baremux/ static Scramjet dependencies
 - /wisp/                  signed Wisp websocket transport
 
+TLS / Libcurl update:
+- Updated @mercuryworkshop/libcurl-transport from 1.5.2 to ^2.0.6.
+- The Docker build refreshes pnpm-lock.yaml with --no-frozen-lockfile so
+  the old pinned 1.5.2 dependency is not retained during installation.
+- This update keeps TLS certificate verification enabled.
+
 Render setup:
 1. Keep the repository root as the Render service root.
 2. Deploy with the included Dockerfile / render.yaml.
@@ -42,8 +48,10 @@ Do not publish your Render KEY or put it in a public repository.
 Validation performed for this archive:
 - ZIP integrity test
 - Node.js syntax checks for src/index.js and public JavaScript files
+- Static inspection of package manifest and Docker build command
 
 Not verified:
 - Live Render deployment
+- Whether this dependency update resolves the reported TLS handshake error on the live target
 - Actual Scramjet browsing against external sites
 - Runtime compatibility of installed dependency versions
