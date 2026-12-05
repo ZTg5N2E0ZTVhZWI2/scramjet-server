@@ -8,17 +8,11 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 
 import { scramjetPath } from "@mercuryworkshop/scramjet/path";
-import { createRequire } from "node:module";
-import path from "node:path";
-
-const require = createRequire(import.meta.url);
-
-const libcurlPath = path.dirname(
-  require.resolve("@mercuryworkshop/libcurl-transport")
-);
+import { libcurlPath } from "@mercuryworkshop/libcurl-transport";
 import { baremuxPath } from "@mercuryworkshop/bare-mux/node";
 
 const publicPath = fileURLToPath(new URL("../public/", import.meta.url));
+
 const LAUNCH_TTL_SECONDS = 12 * 60 * 60;
 
 logging.set_level(logging.NONE);
