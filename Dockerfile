@@ -5,7 +5,6 @@ WORKDIR /app
 
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --prod --frozen-lockfile
-
+RUN pnpm install --prod --no-frozen-lockfile
 COPY . .
 CMD ["node", "src/index.js"]
