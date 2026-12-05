@@ -55,3 +55,16 @@ Not verified:
 - Whether this dependency update resolves the reported TLS handshake error on the live target
 - Actual Scramjet browsing against external sites
 - Runtime compatibility of installed dependency versions
+
+
+2026-12-05 fix: libcurl-transport 2.x no longer exports libcurlPath.
+The server now locates the installed browser bundle with createRequire().resolve()
+without importing the browser-only package in Node.
+
+
+Transport compatibility note (2026-12-05):
+This project uses Scramjet 1.1.0 with bare-mux 2.1.9. Keep
+@mercuryworkshop/libcurl-transport on the compatible 1.x line (^1.5.2).
+Do not upgrade it to 2.x unless migrating the Scramjet engine and transport
+interface together. The pnpm lockfile is kept in sync and Docker uses
+--frozen-lockfile to prevent an unintended major-version change.
